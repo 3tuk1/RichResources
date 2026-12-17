@@ -4,7 +4,7 @@ Date: 17. 12. 2026
   Changes:
     - Updated for Factorio 2.1 stable release (`factorio_version: "2.1"`, `base >= 2.1`).
     - Replaced confusing toggle-trigger settings with automatic proportional rescaling: when 'Apply to Already Generated Resources' is enabled, changing the base multiplier automatically adjusts already-processed chunks by the exact ratio (`new / old`) without compounding.
-    - Added `/rich-resources` chat command (`help`, `status`, `apply`, `multiply <factor>`, `reset`, `stop`) for manual extra multiplication and management without cluttering the UI.
+    - Added `/drc` (`/DRC`, fallback `/dynamic-resource-control`) chat command (`help`, `status`, `apply`, `multiply <factor>`, `reset`, `stop`) for manual extra multiplication and management without cluttering the UI.
     - Shortened and clarified all mod setting descriptions across 7 languages (English, Japanese, Simplified Chinese, Traditional Chinese, German, Russian, and French), and localized all in-game/debug outputs.
     - Scaled infinite resource minimum base amount relative to each prototype's `normal_resource_amount` for Space Age and modded infinite resources.
     - Added chunk and surface deletion cleanup (`on_chunk_deleted`, `on_surface_deleted`, `on_surface_cleared`) so trimmed/regenerated surfaces are processed properly.
@@ -21,7 +21,7 @@ Date: 17. 12. 2026
   変更:
     - Factorio 2.1 安定版に対応しました (`factorio_version: "2.1"`, `base >= 2.1`)。
     - 分かりにくかったトグル実行方式を廃止し、自動追従方式に刷新しました：「生成済みの資源にも適用する」がオンの場合、基本倍率を変更するだけで既存の処理済みチャンクも差分倍率（新倍率÷旧倍率）で重ねがけなく自動再調整されます。
-    - 手動の追加乗算やリセットなどを行える `/rich-resources` チャットコマンド (`help`, `status`, `apply`, `multiply <倍率>`, `reset`, `stop`) を追加しました。
+    - 手動の追加乗算やリセットなどを行える `/drc`（`/DRC`、予備 `/dynamic-resource-control`）チャットコマンド (`help`, `status`, `apply`, `multiply <倍率>`, `reset`, `stop`) を追加しました。
     - 全7言語（英語・日本語・簡体字・繁体字・ドイツ語・ロシア語・フランス語）の設定説明文を簡潔に整理し、すべてのゲーム内・デバッグ出力をローカライズ化しました。
     - 無限資源の最小ベース量を各資源の `normal_resource_amount` 比率でスケーリングするようにし、Space Age や他MODの無限資源との互換性を向上しました。
     - チャンク・サーフェス削除時のキャッシュ解放 (`on_chunk_deleted`, `on_surface_deleted`, `on_surface_cleared`) を追加しました。

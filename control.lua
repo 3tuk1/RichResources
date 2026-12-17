@@ -36,7 +36,7 @@ end
 
 local function start_or_restart_sync(rr)
   if rr.job_type == "manual" and rr.apply_queue and #rr.apply_queue > 0 then
-    -- 手動コマンド(/rich-resources multiply)実行中は待機枠に入れて完了後に同期する
+    -- 手動コマンド(/drc multiply)実行中は待機枠に入れて完了後に同期する
     rr.pending_job = { type = "sync" }
   else
     -- 既存のsync途中であれば安全に中断して新しい目標倍率で即座に再計算を開始できる
@@ -218,8 +218,8 @@ end
 script.on_event(defines.events.on_surface_deleted, clear_surface_cache)
 script.on_event(defines.events.on_surface_cleared, clear_surface_cache)
 
--- チャットコマンド: /rich-resources [help|status|apply|multiply <倍率>|reset|stop]
-commands.add_command("rich-resources", {"message.rich-resources-cmd-description"}, function(cmd)
+-- チャットコマンド: /drc (/DRC も対応) [help|status|apply|multiply <倍率>|reset|stop]
+local function handle_drc_command(cmd)
   local player = cmd.player_index and game.get_player(cmd.player_index) or nil
   local function reply(msg)
     if player then
@@ -275,7 +275,7 @@ commands.add_command("rich-resources", {"message.rich-resources-cmd-description"
     start_or_restart_sync(rr)
     sync_tick_handler()
 
-  elseif sub == "multiply" then
+  elseif sub == "multiply" or sub == "mul" then
     local factor = tonumber(arg)
     if not factor or factor < 0.001 or factor > 1000000 then
       reply({"message.rich-resources-cmd-invalid-factor"})
@@ -314,4 +314,11 @@ commands.add_command("rich-resources", {"message.rich-resources-cmd-description"
   else
     reply({"message.rich-resources-cmd-unknown", sub})
   end
-end)
+end
+
+-- Factorio のコマンド名は大文字・小文字を区別するため、/drc・/DRC に加え、他MOD競合時の予備として /dynamic-resource-control も登録
+for _, cmd_name in ipairs({"drc", "DRC", "dynamic-resource-control"}) do
+  if not commands.commands[cmd_name] and not commands.game_commands[cmd_name] then
+    commands.add_command(cmd_name, {"message.rich-resources-cmd-description"}, handle_drc_command)
+  end
+end

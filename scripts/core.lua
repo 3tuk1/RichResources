@@ -6,7 +6,7 @@ local VANILLA_OIL_NORMAL_AMOUNT = 300000
 -- mode:
 --   "initial" (default): first-time application on unprocessed chunks (applies randomness, distance bonus, min_base)
 --   "delta": automatic proportional rescaling (new_mult / old_mult) on already-processed chunks (no distance re-apply, no extra randomness, no min_base jump)
---   "manual": explicit /rich-resources multiply <factor> command (no distance re-apply, applies randomness and min_base when factor >= 1)
+--   "manual": explicit /drc multiply <factor> command (no distance re-apply, applies randomness and min_base when factor >= 1)
 function Core.get_config(mode)
     if mode == true then mode = "manual" end
     mode = mode or "initial"
