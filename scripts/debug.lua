@@ -12,16 +12,15 @@ local function get_active_player()
   return game.get_player(1)
 end
 
-local function bool_locale(val)
-  return val and {"message.rich-resources-bool-true"} or {"message.rich-resources-bool-false"}
-end
-
 local function job_type_locale(job_type)
   if not job_type then
     return {"message.rich-resources-job-type-none"}
   end
-  if job_type == "maintenance" then
-    return {"message.rich-resources-job-type-maintenance"}
+  if job_type == "manual" then
+    return {"message.rich-resources-job-type-manual"}
+  end
+  if job_type == "sync" then
+    return {"message.rich-resources-job-type-sync"}
   end
   return {"message.rich-resources-job-type-unknown"}
 end
@@ -78,10 +77,9 @@ function Debug.register()
       local rr = storage and storage.richResources
       if rr then
         game.print({"message.rich-resources-debug-status-header"})
-        local gen_str = tostring(rr.generation) .. " (base: " .. tostring(rr.base_generation or 1) .. ")"
-        game.print({"message.rich-resources-debug-status-generation", gen_str})
+        game.print({"message.rich-resources-debug-status-generation", tostring(rr.reset_count or 1)})
         game.print({"message.rich-resources-debug-status-multiplier", tostring(rr.multiplier)})
-        game.print({"message.rich-resources-debug-status-maintenance", bool_locale(rr.job_type == "maintenance")})
+        game.print({"message.rich-resources-debug-status-maintenance", job_type_locale(rr.job_type)})
 
         local chunk_count = 0
         if rr.processed_chunks then
@@ -205,7 +203,7 @@ function Debug.register()
             return
           end
 
-          local cfg = Core.get_config(false)
+          local cfg = Core.get_config("initial")
           local base_amount = math.max(initial_amount, cfg.finite_min_base)
           local expected = math.floor(base_amount * multiplier)
           local dist_bonus_msg = ""

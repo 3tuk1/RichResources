@@ -3,10 +3,11 @@ local Processor = {}
 
 function Processor.apply_rich_resources_in_area(surface, area, rng, cfg)
   if not surface or not surface.valid then return end
-  if not storage or not storage.richResources then return end
+  local rr = storage and storage.richResources
+  if not rr then return end
 
-  cfg = cfg or Core.get_config(false)
-  local multiplier = storage.richResources.multiplier or 1
+  cfg = cfg or Core.get_config("initial")
+  local multiplier = rr.multiplier or 1
   if not Core.has_active_effect(multiplier, cfg, false) then return end
 
   local cx = math.floor(area.left_top.x / 32)
@@ -16,19 +17,19 @@ function Processor.apply_rich_resources_in_area(surface, area, rng, cfg)
   local surface_idx = surface.index
   local chunk_id = cx .. "_" .. cy
 
-  storage.richResources.processed_chunks = storage.richResources.processed_chunks or {}
-  storage.richResources.processed_chunks[surface_idx] = storage.richResources.processed_chunks[surface_idx] or {}
+  rr.processed_chunks = rr.processed_chunks or {}
+  local surface_chunks = rr.processed_chunks[surface_idx]
+  if not surface_chunks then
+    surface_chunks = {}
+    rr.processed_chunks[surface_idx] = surface_chunks
+  end
 
-  local current_gen = storage.richResources.generation or 1
-  local base_gen = storage.richResources.base_generation or 1
-  local chunk_gen = storage.richResources.processed_chunks[surface_idx][chunk_id] or 0
-
-  if chunk_gen >= base_gen then return end -- 現在のリセット世代で既に処理済み
+  if surface_chunks[chunk_id] ~= nil then return end -- 既に処理済み
 
   local entities = surface.find_entities_filtered{area = area, type = "resource"}
   if #entities > 0 then
     if not rng and cfg.randomness > 0 then
-      rng = Core.create_chunk_rng(surface, cx, cy, base_gen)
+      rng = Core.create_chunk_rng(surface, cx, cy, rr.reset_count or 1)
     end
 
     local left_x, top_y = area.left_top.x, area.left_top.y
@@ -45,8 +46,8 @@ function Processor.apply_rich_resources_in_area(surface, area, rng, cfg)
     end
   end
 
-  -- チャンクを処理済みとしてマーク
-  storage.richResources.processed_chunks[surface_idx][chunk_id] = current_gen
+  -- このチャンクに適用した基本倍率を記録（後で基本倍率を変更した際の自動差分計算に使用）
+  surface_chunks[chunk_id] = multiplier
 end
 
 return Processor

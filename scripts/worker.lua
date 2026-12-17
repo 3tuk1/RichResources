@@ -15,8 +15,10 @@ local function notify_queue_changed()
 end
 
 local function get_job_type_locale(job_type)
-  if job_type == "maintenance" then
-    return {"message.rich-resources-job-type-maintenance"}
+  if job_type == "manual" then
+    return {"message.rich-resources-job-type-manual"}
+  elseif job_type == "sync" then
+    return {"message.rich-resources-job-type-sync"}
   end
   return {"message.rich-resources-job-type-unknown"}
 end
@@ -27,13 +29,17 @@ local function start_pending_job()
   if not next_job then return false end
 
   rr.pending_job = nil
-  rr.generation = (rr.generation or 1) + 1
-  rr.job_type = next_job.type
+  rr.job_type = next_job.type or "sync"
   rr.job_multiplier = next_job.multiplier
-  if next_job.type ~= "maintenance" then
+  if rr.job_type == "manual" then
+    rr.manual_seq = (rr.manual_seq or 1) + 1
+    rr.manual_chunks = {}
+  else
     rr.existing_applied = false
   end
-  game.print({"message.rich-resources-started-queued-task", get_job_type_locale(next_job.type), (next_job.multiplier or 1)})
+
+  local disp_mult = (rr.job_type == "manual") and (rr.job_multiplier or 1) or (rr.multiplier or 1)
+  game.print({"message.rich-resources-started-queued-task", get_job_type_locale(rr.job_type), disp_mult})
   Worker.start_apply_to_existing_resources()
   return true
 end
@@ -47,31 +53,28 @@ function Worker.process_apply_queue(event)
   local queue = rr.apply_queue
   if #queue == 0 then return end
 
-  local is_maintenance = (rr.job_type == "maintenance")
-  local cfg = Core.get_config(is_maintenance)
-  local multiplier = rr.multiplier or 1
+  local is_manual = (rr.job_type == "manual")
+  local target_mult = rr.multiplier or 1
+  local manual_mult = rr.job_multiplier or 1
 
-  if is_maintenance then
-    multiplier = rr.job_multiplier or 1
+  local cfg_initial, cfg_delta, cfg_manual
+  local initial_has_effect = false
+
+  if is_manual then
+    cfg_manual = Core.get_config("manual")
+    rr.manual_chunks = rr.manual_chunks or {}
   else
-    if not rr.job_type and not Core.has_active_effect(multiplier, cfg, true) then
-      -- 有効な変更要素がない場合はキューをクリアして待機ジョブへ進む
-      rr.apply_queue = {}
-      rr.existing_applied = true
-      start_pending_job()
-      notify_queue_changed()
-      return
-    end
+    cfg_initial = Core.get_config("initial")
+    cfg_delta = Core.get_config("delta")
+    initial_has_effect = Core.has_active_effect(target_mult, cfg_initial, true)
   end
 
-  local current_gen = rr.generation or 1
-  local base_gen = rr.base_generation or 1
   rr.processed_chunks = rr.processed_chunks or {}
 
   -- 設定から1ティックあたりの最大処理数を取得
   local max_tasks = (settings.global["richresources-tasks-per-tick"] and settings.global["richresources-tasks-per-tick"].value) or 50
 
-  -- 動的スケーリング：開始時の総チャンク数を基準に一定速度で処理し、約10秒(600ティック)で完了させる
+  -- 開始時の総チャンク数を基準に一定速度で処理し、約10秒(600ティック)で完了させる
   local target_ticks = 600
   local total_chunks = rr.apply_total_count or #queue
   local calculated_tasks = math.ceil(total_chunks / target_ticks)
@@ -79,8 +82,8 @@ function Worker.process_apply_queue(event)
   local tasks_per_tick = math.max(lower_limit, math.min(max_tasks, calculated_tasks))
   local to_process = math.min(tasks_per_tick, #queue)
 
-  local need_rng = cfg.randomness > 0
-  local rng_gen = is_maintenance and current_gen or base_gen
+  local reset_salt = rr.reset_count or 1
+  local manual_salt = rr.manual_seq or 2
 
   for _ = 1, to_process do
     local job = table.remove(queue)
@@ -96,22 +99,43 @@ function Worker.process_apply_queue(event)
         end
 
         local chunk_id = job.x .. "_" .. job.y
-        local chunk_gen = surface_chunks[chunk_id] or 0
+        local apply_mult = nil
+        local active_cfg = nil
+        local rng_salt = reset_salt
+        local record_target_mult = nil
 
-        local should_process = false
-        if is_maintenance then
-          -- 現在のリセット世代で処理済み、かつ今回の追加倍率世代より古いチャンクのみ追加適用
-          if chunk_gen >= base_gen and chunk_gen < current_gen then
-            should_process = true
+        if is_manual then
+          local m_surface = rr.manual_chunks[surface_idx]
+          if not m_surface then
+            m_surface = {}
+            rr.manual_chunks[surface_idx] = m_surface
+          end
+          if not m_surface[chunk_id] then
+            m_surface[chunk_id] = true
+            apply_mult = manual_mult
+            active_cfg = cfg_manual
+            rng_salt = manual_salt
           end
         else
-          -- 現在のリセット世代で未処理のチャンクのみ適用（追加倍率の途中中止後にオンへ戻しても二重適用されない）
-          if chunk_gen < base_gen then
-            should_process = true
+          local prev_mult = surface_chunks[chunk_id]
+          if prev_mult == nil then
+            -- 未処理チャンク：基本倍率＋距離ボーナス＋ゆらぎを初回適用
+            if initial_has_effect then
+              apply_mult = target_mult
+              active_cfg = cfg_initial
+              record_target_mult = target_mult
+            end
+          elseif type(prev_mult) == "number" and prev_mult > 0 then
+            -- 処理済みチャンク：前回倍率と現在倍率に差がある場合のみ差分比 (target / prev) を適用
+            if math.abs(prev_mult - target_mult) > 1e-9 then
+              apply_mult = target_mult / prev_mult
+              active_cfg = cfg_delta
+              record_target_mult = target_mult
+            end
           end
         end
 
-        if should_process then
+        if apply_mult and active_cfg then
           local left_x = job.x * CHUNK_SIZE
           local top_y = job.y * CHUNK_SIZE
           local right_x = left_x + CHUNK_SIZE
@@ -121,12 +145,11 @@ function Worker.process_apply_queue(event)
             right_bottom = {x = right_x, y = bottom_y}
           }
 
-          -- 最適化: 資源が存在し、かつランダム変動が有効な場合のみRNGを生成する
           local entities = surface.find_entities_filtered{area = area, type = "resource"}
           local entity_count = #entities
 
           if entity_count > 0 then
-            local rng = need_rng and Core.create_chunk_rng(surface, job.x, job.y, rng_gen) or nil
+            local rng = (active_cfg.randomness > 0) and Core.create_chunk_rng(surface, job.x, job.y, rng_salt) or nil
             local processed_delta = 0
 
             for j = 1, entity_count do
@@ -134,7 +157,7 @@ function Worker.process_apply_queue(event)
               local pos = entity.position
               if pos.x >= left_x and pos.x < right_x and
                  pos.y >= top_y and pos.y < bottom_y then
-                if Core.apply_multiplier(entity, multiplier, rng, cfg) then
+                if Core.apply_multiplier(entity, apply_mult, rng, active_cfg) then
                   processed_delta = processed_delta + 1
                 end
               end
@@ -145,7 +168,9 @@ function Worker.process_apply_queue(event)
             end
           end
 
-          surface_chunks[chunk_id] = current_gen
+          if record_target_mult ~= nil then
+            surface_chunks[chunk_id] = record_target_mult
+          end
         end
       end
     end
@@ -154,8 +179,9 @@ function Worker.process_apply_queue(event)
   if #queue == 0 then
     rr.apply_queue = {}
     rr.apply_total_count = nil
+    rr.manual_chunks = nil
 
-    if not is_maintenance then
+    if not is_manual then
       rr.existing_applied = true
     end
 
@@ -206,7 +232,8 @@ function Worker.start_apply_to_existing_resources()
 
   if count == 0 then
     rr.apply_total_count = nil
-    if rr.job_type ~= "maintenance" then
+    rr.manual_chunks = nil
+    if rr.job_type ~= "manual" then
       rr.existing_applied = true
     end
     rr.job_type = nil
