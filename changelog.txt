@@ -14,7 +14,9 @@ Date: 17. 12. 2026
     - Fixed batch processing not running during the first session of a new game or newly added mod before save/reload.
     - Fixed ungenerated chunks being marked as processed during existing-resource scans.
     - Fixed queued `pending_job` maintenance tasks not incrementing generation and being skipped.
-    - Fixed maintenance mode re-applying distance bonuses on already-processed distant patches.
+    - Fixed maintenance mode re-applying distance bonuses on already-processed distant patches, and salted per-generation RNG seeds so repeated runs do not bias the same tiles.
+    - Fixed batch scaling slowing down near the end of the queue by basing speed on initial queue size (`~10s` constant completion).
+    - Fixed resetting the processed chunk list during an active Additional Multiplier run failing to cancel and restart cleanly.
     - Fixed potential crash with negative coordinates in fallback RNG seed calculation and debug interface `entity.tags` / Factorio 2.x water collision checks.
   変更:
     - Factorio 2.1 安定版に対応しました (`factorio_version: "2.1"`, `base >= 2.1`)。
@@ -29,7 +31,9 @@ Date: 17. 12. 2026
     - 新規ゲーム開始時やMOD初回導入時にセーブ＆ロードするまで既存鉱石へのバッチ処理が開始されないバグを修正しました。
     - 未生成チャンクが処理済みとしてマークされ、後から生成された鉱石がスキップされるバグを修正しました。
     - 予約されたメンテナンスジョブ (`pending_job`) 開始時に世代が更新されず処理が空振りするバグを修正しました。
-    - メンテナンス適用時に遠方チャンクへ距離ボーナスが二重に乗算されるバグを修正しました。
+    - メンテナンス適用時に遠方チャンクへ距離ボーナスが二重に乗算されるバグを修正し、世代ごとに乱数シードを変えることでゆらぎの偏りが累積しないよう改善しました。
+    - 一括処理の速度を開始時の総チャンク数基準で計算するよう修正し、終盤の減速をなくして約10秒で完了するようにしました。
+    - 追加倍率の実行中に処理済みリストをリセットした際、実行中タスクを中止して正常に再適用が開始されるよう修正しました。
     - フォールバック乱数シードの負座標エラーおよびデバッグコマンドのクラッシュ・水場判定を修正しました。
 
 ---------------------------------------------------------------------------------------------------

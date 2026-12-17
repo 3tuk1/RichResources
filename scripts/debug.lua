@@ -164,10 +164,23 @@ function Debug.register()
         })
 
         local function run_case(case_locale, offset_x, initial_amount, multiplier)
-          local target_pos = {x = current_pos.x + offset_x, y = current_pos.y}
+          -- 本物の鉱石を破壊しないよう、周囲で資源が存在しないタイルを探す
+          local target_pos = nil
+          for dy = 0, 20, 2 do
+            local candidate = {x = current_pos.x + offset_x, y = current_pos.y + dy}
+            surface.request_to_generate_chunks(candidate, 0)
+            surface.force_generate_chunk_requests()
+            local existing = surface.find_entities_filtered{position = candidate, radius = 1, type = "resource"}
+            if #existing == 0 then
+              target_pos = candidate
+              break
+            end
+          end
 
-          surface.request_to_generate_chunks(target_pos, 0)
-          surface.force_generate_chunk_requests()
+          if not target_pos then
+            log({"message.rich-resources-debug-case-skip", case_locale})
+            return
+          end
 
           local tile = surface.get_tile(target_pos)
           if is_water_tile(tile) then
@@ -185,9 +198,6 @@ function Debug.register()
             for _, f in pairs(fishes) do f.destroy() end
             log({"message.rich-resources-debug-landfilled", target_pos.x})
           end
-
-          local existing = surface.find_entities_filtered{position = target_pos, radius = 1, type = "resource"}
-          for _, e in pairs(existing) do e.destroy() end
 
           local entity = surface.create_entity{name = "iron-ore", position = target_pos, amount = initial_amount}
           if not entity then
@@ -217,13 +227,13 @@ function Debug.register()
           local rng = game.create_random_generator(12345)
           Core.apply_multiplier(entity, multiplier, rng, cfg)
           local result = entity.amount
+          -- 失敗ケースでもテスト用鉱石がマップに残って次ティックで再処理されないよう必ず破棄する
+          entity.destroy()
 
           if cfg.randomness > 0 then
             log({"message.rich-resources-debug-case-pass-random", case_locale, initial_amount, result, expected, dist_bonus_msg})
-            entity.destroy()
           elseif result == expected then
             log({"message.rich-resources-debug-case-pass", case_locale, initial_amount, result, dist_bonus_msg})
-            entity.destroy()
           else
             log({"message.rich-resources-debug-case-fail", case_locale, initial_amount, result, expected, dist_bonus_msg})
           end

@@ -28,7 +28,7 @@ function Processor.apply_rich_resources_in_area(surface, area, rng, cfg)
   local entities = surface.find_entities_filtered{area = area, type = "resource"}
   if #entities > 0 then
     if not rng and cfg.randomness > 0 then
-      rng = Core.create_chunk_rng(surface, cx, cy)
+      rng = Core.create_chunk_rng(surface, cx, cy, base_gen)
     end
 
     local left_x, top_y = area.left_top.x, area.left_top.y

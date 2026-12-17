@@ -96,7 +96,8 @@ script.on_configuration_changed(function()
   if not rr.base_generation then rr.base_generation = 1 end
 
   local apply_existing_setting = (settings.global and settings.global["richresources-apply-to-existing-ores"]) and settings.global["richresources-apply-to-existing-ores"].value or false
-  if apply_existing_setting and not rr.existing_applied then
+  -- on_init 直後に on_configuration_changed が続けて呼ばれた場合の二重開始メッセージを抑止
+  if apply_existing_setting and not rr.existing_applied and #rr.apply_queue == 0 then
     pcall(function() Worker.start_apply_to_existing_resources() end)
   end
 
@@ -117,6 +118,7 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
     else
       -- 停止時はキューをクリアする
       rr.apply_queue = {}
+      rr.apply_total_count = nil
       rr.pending_job = nil
       rr.job_type = nil
       rr.job_multiplier = nil
@@ -124,15 +126,19 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
     end
 
   elseif event.setting == "richresources-reset-processed-list" then
+    -- 実行中の処理（追加倍率を含む）や予約ジョブを中止してからリセットする
+    rr.apply_queue = {}
+    rr.apply_total_count = nil
+    rr.pending_job = nil
+    rr.job_type = nil
+    rr.job_multiplier = nil
+
     rr.generation = (rr.generation or 1) + 1
     rr.base_generation = rr.generation
     rr.processed_chunks = {}
     rr.existing_applied = false
     game.print({"message.rich-resources-processed-chunks-reset"})
     if settings.global["richresources-apply-to-existing-ores"].value then
-      if rr.job_type ~= "maintenance" then
-        rr.apply_queue = {}
-      end
       Worker.start_apply_to_existing_resources()
     end
 
@@ -151,7 +157,6 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
       rr.generation = (rr.generation or 1) + 1
       rr.job_type = job_params.type
       rr.job_multiplier = job_params.multiplier
-      rr.existing_applied = false
       Worker.start_apply_to_existing_resources()
     end
   end

@@ -30,7 +30,9 @@ local function start_pending_job()
   rr.generation = (rr.generation or 1) + 1
   rr.job_type = next_job.type
   rr.job_multiplier = next_job.multiplier
-  rr.existing_applied = false
+  if next_job.type ~= "maintenance" then
+    rr.existing_applied = false
+  end
   game.print({"message.rich-resources-started-queued-task", get_job_type_locale(next_job.type), (next_job.multiplier or 1)})
   Worker.start_apply_to_existing_resources()
   return true
@@ -69,14 +71,16 @@ function Worker.process_apply_queue(event)
   -- 設定から1ティックあたりの最大処理数を取得
   local max_tasks = (settings.global["richresources-tasks-per-tick"] and settings.global["richresources-tasks-per-tick"].value) or 50
 
-  -- 動的スケーリング：目標10秒(600ティック)で完了させる
+  -- 動的スケーリング：開始時の総チャンク数を基準に一定速度で処理し、約10秒(600ティック)で完了させる
   local target_ticks = 600
-  local calculated_tasks = math.ceil(#queue / target_ticks)
+  local total_chunks = rr.apply_total_count or #queue
+  local calculated_tasks = math.ceil(total_chunks / target_ticks)
   local lower_limit = math.min(5, max_tasks)
   local tasks_per_tick = math.max(lower_limit, math.min(max_tasks, calculated_tasks))
   local to_process = math.min(tasks_per_tick, #queue)
 
   local need_rng = cfg.randomness > 0
+  local rng_gen = is_maintenance and current_gen or base_gen
 
   for _ = 1, to_process do
     local job = table.remove(queue)
@@ -122,7 +126,7 @@ function Worker.process_apply_queue(event)
           local entity_count = #entities
 
           if entity_count > 0 then
-            local rng = need_rng and Core.create_chunk_rng(surface, job.x, job.y) or nil
+            local rng = need_rng and Core.create_chunk_rng(surface, job.x, job.y, rng_gen) or nil
             local processed_delta = 0
 
             for j = 1, entity_count do
@@ -149,6 +153,7 @@ function Worker.process_apply_queue(event)
 
   if #queue == 0 then
     rr.apply_queue = {}
+    rr.apply_total_count = nil
 
     if not is_maintenance then
       rr.existing_applied = true
@@ -194,11 +199,13 @@ function Worker.start_apply_to_existing_resources()
   end
 
   rr.apply_queue = queue
+  rr.apply_total_count = count
   rr.apply_processed_count = 0
 
   game.print({"message.rich-resources-recalculation-started", count})
 
   if count == 0 then
+    rr.apply_total_count = nil
     if rr.job_type ~= "maintenance" then
       rr.existing_applied = true
     end

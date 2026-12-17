@@ -33,13 +33,15 @@ function Core.has_active_effect(multiplier, cfg, include_infinite_min)
     return false
 end
 
--- Deterministic per-chunk RNG seed (uint32) shared across Processor and Worker
-function Core.create_chunk_rng(surface, chunk_x, chunk_y)
+-- Deterministic per-chunk RNG seed (uint32) shared across Processor and Worker.
+-- Salted by generation (> 1) so repeated Additional Multiplier runs do not bias the same tiles in the same direction.
+function Core.create_chunk_rng(surface, chunk_x, chunk_y, generation)
     local seed = 12345
     if surface and surface.map_gen_settings and surface.map_gen_settings.seed then
         seed = surface.map_gen_settings.seed
     end
-    local unique_seed = (seed + chunk_x * 0x1F1F + chunk_y * 0x7373) % 0x100000000
+    local gen_offset = ((generation or 1) - 1) * 0x9E3779B9
+    local unique_seed = (seed + chunk_x * 0x1F1F + chunk_y * 0x7373 + gen_offset) % 0x100000000
     return game.create_random_generator(unique_seed)
 end
 
@@ -82,7 +84,8 @@ function Core.apply_multiplier(entity, base_multiplier, rng, cfg)
 
     local base = entity.amount
     local proto = entity.prototype
-    local apply_min_base = not (cfg.is_maintenance and base_multiplier < 1)
+    -- Only raise up to min_base when base_multiplier >= 1 so scarcity multipliers (< 1) never increase depleted resources
+    local apply_min_base = (base_multiplier >= 1)
 
     if apply_min_base then
         if proto.infinite_resource then
