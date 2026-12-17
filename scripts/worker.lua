@@ -1,177 +1,213 @@
-﻿local Core = require("scripts.core")
+local Core = require("scripts.core")
 local Worker = {}
 
 local CHUNK_SIZE = 32
-local CHUNKS_PER_TICK = 32 -- Kept for compatibility, though we use tasks_per_tick = 5 now
+local on_queue_changed_cb = nil
+
+function Worker.set_on_queue_changed(cb)
+  on_queue_changed_cb = cb
+end
+
+local function notify_queue_changed()
+  if on_queue_changed_cb then
+    on_queue_changed_cb()
+  end
+end
+
+local function get_job_type_locale(job_type)
+  if job_type == "maintenance" then
+    return {"message.rich-resources-job-type-maintenance"}
+  end
+  return {"message.rich-resources-job-type-unknown"}
+end
+
+local function start_pending_job()
+  local rr = storage.richResources
+  local next_job = rr and rr.pending_job
+  if not next_job then return false end
+
+  rr.pending_job = nil
+  rr.generation = (rr.generation or 1) + 1
+  rr.job_type = next_job.type
+  rr.job_multiplier = next_job.multiplier
+  rr.existing_applied = false
+  game.print({"message.rich-resources-started-queued-task", get_job_type_locale(next_job.type), (next_job.multiplier or 1)})
+  Worker.start_apply_to_existing_resources()
+  return true
+end
 
 function Worker.process_apply_queue(event)
-  -- storageが初期化されていない、またはキューが存在しない場合は即座に終了
-  if not storage.richResources or not storage.richResources.apply_queue then
+  local rr = storage and storage.richResources
+  if not rr or not rr.apply_queue then
     return
   end
-  
-  local queue = storage.richResources.apply_queue
+
+  local queue = rr.apply_queue
   if #queue == 0 then return end
 
-  -- Refresh multiplier from settings every tick or batch to allow runtime updates
-  local multiplier = storage.richResources.multiplier or 1
-  local is_maintenance = (storage.richResources.job_type == "maintenance")
+  local is_maintenance = (rr.job_type == "maintenance")
+  local cfg = Core.get_config(is_maintenance)
+  local multiplier = rr.multiplier or 1
 
   if is_maintenance then
-    multiplier = storage.richResources.job_multiplier or 1
+    multiplier = rr.job_multiplier or 1
   else
-    if multiplier == 1 and not storage.richResources.job_type then
-        -- Multiplier is 1, so no work needed. Clear queue.
-        storage.richResources.apply_queue = {}
-        storage.richResources.existing_applied = true
-        
-        if storage.richResources.pending_job then
-            local job = storage.richResources.pending_job
-            storage.richResources.pending_job = nil
-            storage.richResources.job_type = job.type
-            storage.richResources.job_multiplier = job.multiplier
-            storage.richResources.existing_applied = false
-            game.print({"message.rich-resources-started-queued-task", (job.type or "unknown"), (job.multiplier or 1)})
-            Worker.start_apply_to_existing_resources()
-        end
-        return
+    if not rr.job_type and not Core.has_active_effect(multiplier, cfg, true) then
+      -- 有効な変更要素がない場合はキューをクリアして待機ジョブへ進む
+      rr.apply_queue = {}
+      rr.existing_applied = true
+      start_pending_job()
+      notify_queue_changed()
+      return
     end
   end
 
-  local current_gen = storage.richResources.generation or 1
-  storage.richResources.processed_chunks = storage.richResources.processed_chunks or {} 
-  
-  -- Process a batch of chunks
-  -- 設定から最大処理数を取得
+  local current_gen = rr.generation or 1
+  local base_gen = rr.base_generation or 1
+  rr.processed_chunks = rr.processed_chunks or {}
+
+  -- 設定から1ティックあたりの最大処理数を取得
   local max_tasks = (settings.global["richresources-tasks-per-tick"] and settings.global["richresources-tasks-per-tick"].value) or 50
 
-  -- 動的スケーリング：目標10秒(600ティック)で終わらせる
-  -- 例: 残り60000チャンクなら 60000/600 = 100チャンク/ティック
+  -- 動的スケーリング：目標10秒(600ティック)で完了させる
   local target_ticks = 600
   local calculated_tasks = math.ceil(#queue / target_ticks)
-  
-  -- 最低5、設定値を上限としてクランプ。
-  -- ただし、max_tasks が 5未満の場合もあるので考慮（設定で1にされた場合など）
-  local lower_limit = math.min(5, max_tasks) 
+  local lower_limit = math.min(5, max_tasks)
   local tasks_per_tick = math.max(lower_limit, math.min(max_tasks, calculated_tasks))
-
   local to_process = math.min(tasks_per_tick, #queue)
 
-  for i = 1, to_process do
-    local job = table.remove(queue) -- Removes last element
+  local need_rng = cfg.randomness > 0
+
+  for _ = 1, to_process do
+    local job = table.remove(queue)
     if job then
       local surface = game.get_surface(job.surface_index)
-      if surface and surface.valid then
+      -- 未生成チャンクを処理済みにマークしないよう is_chunk_generated を必ず確認する
+      if surface and surface.valid and surface.is_chunk_generated({job.x, job.y}) then
         local surface_idx = surface.index
-        storage.richResources.processed_chunks[surface_idx] = storage.richResources.processed_chunks[surface_idx] or {}
+        local surface_chunks = rr.processed_chunks[surface_idx]
+        if not surface_chunks then
+          surface_chunks = {}
+          rr.processed_chunks[surface_idx] = surface_chunks
+        end
+
         local chunk_id = job.x .. "_" .. job.y
-        local chunk_gen = storage.richResources.processed_chunks[surface_idx][chunk_id] or 0
+        local chunk_gen = surface_chunks[chunk_id] or 0
 
         local should_process = false
         if is_maintenance then
-            -- 過去に処理されており、かつ今の世代より古い場合のみ追加適用
-            if chunk_gen > 0 and chunk_gen < current_gen then
-                should_process = true
-            end
+          -- 現在のリセット世代で処理済み、かつ今回の追加倍率世代より古いチャンクのみ追加適用
+          if chunk_gen >= base_gen and chunk_gen < current_gen then
+            should_process = true
+          end
         else
-            -- まだ今の世代で処理されていない場合
-            if chunk_gen < current_gen then
-                should_process = true
-            end
+          -- 現在のリセット世代で未処理のチャンクのみ適用（追加倍率の途中中止後にオンへ戻しても二重適用されない）
+          if chunk_gen < base_gen then
+            should_process = true
+          end
         end
 
         if should_process then
-            local area = {
-              left_top = {x = job.x * CHUNK_SIZE, y = job.y * CHUNK_SIZE},
-              right_bottom = {x = (job.x + 1) * CHUNK_SIZE, y = (job.y + 1) * CHUNK_SIZE}
-            }
-            
-            -- 最適化: 先に資源を検索し、存在する場合のみRNG生成等の重い処理を行う
-            local entities = surface.find_entities_filtered{area = area, type = "resource"}
-            
-            if #entities > 0 then
-                -- 同期ズレ防止用のRNG生成
-                local seed = 12345
-                if surface.map_gen_settings and surface.map_gen_settings.seed then
-                    seed = surface.map_gen_settings.seed
-                end
-                local unique_seed = (seed + job.x * 0x1F1F + job.y * 0x7373) % 0x100000000
-                local rng = game.create_random_generator(unique_seed)
+          local left_x = job.x * CHUNK_SIZE
+          local top_y = job.y * CHUNK_SIZE
+          local right_x = left_x + CHUNK_SIZE
+          local bottom_y = top_y + CHUNK_SIZE
+          local area = {
+            left_top = {x = left_x, y = top_y},
+            right_bottom = {x = right_x, y = bottom_y}
+          }
 
-                for _, entity in pairs(entities) do
-                  local pos = entity.position 
-                  if pos.x >= area.left_top.x and pos.x < area.right_bottom.x and
-                     pos.y >= area.left_top.y and pos.y < area.right_bottom.y then
-                     
-                     if Core.apply_multiplier(entity, multiplier, rng) then
-                         storage.richResources.apply_processed_count = (storage.richResources.apply_processed_count or 0) + 1
-                     end
-                  end
+          -- 最適化: 資源が存在し、かつランダム変動が有効な場合のみRNGを生成する
+          local entities = surface.find_entities_filtered{area = area, type = "resource"}
+          local entity_count = #entities
+
+          if entity_count > 0 then
+            local rng = need_rng and Core.create_chunk_rng(surface, job.x, job.y) or nil
+            local processed_delta = 0
+
+            for j = 1, entity_count do
+              local entity = entities[j]
+              local pos = entity.position
+              if pos.x >= left_x and pos.x < right_x and
+                 pos.y >= top_y and pos.y < bottom_y then
+                if Core.apply_multiplier(entity, multiplier, rng, cfg) then
+                  processed_delta = processed_delta + 1
                 end
+              end
             end
-            
-            -- Mark chunk as processed for this generation
-            storage.richResources.processed_chunks[surface_idx][chunk_id] = current_gen
+
+            if processed_delta > 0 then
+              rr.apply_processed_count = (rr.apply_processed_count or 0) + processed_delta
+            end
+          end
+
+          surface_chunks[chunk_id] = current_gen
         end
       end
     end
   end
 
   if #queue == 0 then
-    -- 修正: nil ではなく空のテーブルを代入する
-    storage.richResources.apply_queue = {}
-    
+    rr.apply_queue = {}
+
     if not is_maintenance then
-        storage.richResources.existing_applied = true
+      rr.existing_applied = true
     end
-    
-    storage.richResources.job_type = nil
-    storage.richResources.job_multiplier = nil
-    
+
+    rr.job_type = nil
+    rr.job_multiplier = nil
+
     game.print({"message.rich-resources-finished-applying"})
-    
-    if storage.richResources.pending_job then
-        local next_job = storage.richResources.pending_job
-        storage.richResources.pending_job = nil
-        storage.richResources.job_type = next_job.type
-        storage.richResources.job_multiplier = next_job.multiplier
-        storage.richResources.existing_applied = false  
-        game.print({"message.rich-resources-starting-next-job", tostring(next_job.type)})
-        Worker.start_apply_to_existing_resources()
-    end
+
+    start_pending_job()
+    notify_queue_changed()
   end
 end
 
 function Worker.start_apply_to_existing_resources()
-  if not storage or not storage.richResources then return false end
-  -- キューが空でない場合は、追加ジョブとして処理するかわかるべきだが、
-  -- 簡易化のため既存キューがある場合は実行しない、あるいは再実行扱いにする
-  if storage.richResources.apply_queue and #storage.richResources.apply_queue > 0 then 
-      game.print({"message.rich-resources-job-already-running"})
-      return false 
+  local rr = storage and storage.richResources
+  if not rr then return false end
+
+  if rr.apply_queue and #rr.apply_queue > 0 then
+    game.print({"message.rich-resources-job-already-running"})
+    return false
   end
 
-  -- キューをローカル変数で作成 (修正案に従う)
   local queue = {}
-  
-  -- 全チャンクを列挙してキューに入れる
+  local count = 0
+
+  -- 生成済みチャンクのみを列挙してキューに入れる（未生成チャンクの誤スキップ防止）
   for _, surface in pairs(game.surfaces) do
     if surface.valid then
-        for chunk in surface.get_chunks() do
-          table.insert(queue, {
-              surface_index = surface.index,
-              x = chunk.x, 
-              y = chunk.y
-          })
+      local s_idx = surface.index
+      for chunk in surface.get_chunks() do
+        if surface.is_chunk_generated({chunk.x, chunk.y}) then
+          count = count + 1
+          queue[count] = {
+            surface_index = s_idx,
+            x = chunk.x,
+            y = chunk.y
+          }
         end
+      end
     end
   end
-  
-  -- storage にキューを保存（nil ではなく空テーブルで初期化しておく）
-  storage.richResources.apply_queue = queue
-  storage.richResources.apply_processed_count = 0
-  
-  game.print({"message.rich-resources-recalculation-started", #queue})
+
+  rr.apply_queue = queue
+  rr.apply_processed_count = 0
+
+  game.print({"message.rich-resources-recalculation-started", count})
+
+  if count == 0 then
+    if rr.job_type ~= "maintenance" then
+      rr.existing_applied = true
+    end
+    rr.job_type = nil
+    rr.job_multiplier = nil
+    start_pending_job()
+  end
+
+  notify_queue_changed()
   return true
 end
 

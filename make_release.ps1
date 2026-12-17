@@ -14,8 +14,8 @@ New-Item -ItemType Directory -Path $folderName | Out-Null
 $items = Get-ChildItem -Path . 
 
 foreach ($item in $items) {
-    # Exclude list
-    if ($item.Name -in @(".git", ".vscode", ".gitignore", "make_release.ps1", $zipName, $folderName)) {
+    # Exclude list (including any previous release .zip archives)
+    if ($item.Extension -eq ".zip" -or $item.Name -in @(".git", ".vscode", ".gitignore", "make_release.ps1", $zipName, $folderName)) {
         continue
     }
     Copy-Item -Path $item.FullName -Destination $folderName -Recurse

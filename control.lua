@@ -1,79 +1,139 @@
-﻿local Utils = require("scripts.utils")
+local Core = require("scripts.core")
 local Processor = require("scripts.processor")
 local Worker = require("scripts.worker")
 local Debug = require("scripts.debug")
 
 Debug.register()
 
+local on_tick_handler
+
+local function has_active_work()
+  local rr = storage and storage.richResources
+  if not rr then return false end
+  local has_delayed = rr.delayed_chunks and #rr.delayed_chunks > 0
+  local has_apply = rr.apply_queue and #rr.apply_queue > 0
+  return (has_delayed or has_apply) and true or false
+end
+
+local function sync_tick_handler()
+  if has_active_work() then
+    script.on_event(defines.events.on_tick, on_tick_handler)
+  else
+    script.on_event(defines.events.on_tick, nil)
+  end
+end
+
+Worker.set_on_queue_changed(sync_tick_handler)
+
+on_tick_handler = function(event)
+  local rr = storage and storage.richResources
+  if not rr then
+    script.on_event(defines.events.on_tick, nil)
+    return
+  end
+
+  local delayed = rr.delayed_chunks
+  if delayed and #delayed > 0 then
+    local cfg = nil
+    for i = #delayed, 1, -1 do
+      local item = delayed[i]
+      if item.tick < event.tick then
+        local surface = game.surfaces[item.surface_index]
+        if surface and surface.valid then
+          cfg = cfg or Core.get_config(false)
+          Processor.apply_rich_resources_in_area(surface, item.area, nil, cfg)
+        end
+        table.remove(delayed, i)
+      end
+    end
+  end
+
+  Worker.process_apply_queue(event)
+  sync_tick_handler()
+end
+
 script.on_init(function()
   -- storage is provided by the game engine in 2.0
   storage.richResources = storage.richResources or {}
-  storage.richResources.apply_queue = {} -- 初期値は空テーブル
+  storage.richResources.apply_queue = {}
   storage.richResources.multiplier = settings.global["rich-resources-multiplier"].value
-  storage.richResources.processed_chunks = {} 
+  storage.richResources.processed_chunks = {}
   storage.richResources.delayed_chunks = {}
   storage.richResources.existing_applied = false
   storage.richResources.generation = 1
+  storage.richResources.base_generation = 1
 
   -- 既存リソースへの適用を開始
   local apply_existing_setting = (settings.global and settings.global["richresources-apply-to-existing-ores"]) and settings.global["richresources-apply-to-existing-ores"].value or false
   if apply_existing_setting then
-      Worker.start_apply_to_existing_resources()
+    Worker.start_apply_to_existing_resources()
   end
+
+  sync_tick_handler()
 end)
 
 script.on_load(function()
-  -- Unconditional registration to prevent desyncs as per recommendation
-  script.on_nth_tick(1, Worker.process_apply_queue)
+  -- Hostと完全一致する条件（storage内のキュー有無）でon_tickを復元し、Desync防止とアイドル負荷0を両立
+  if has_active_work() then
+    script.on_event(defines.events.on_tick, on_tick_handler)
+  end
 end)
 
 script.on_configuration_changed(function()
-  -- storage is provided by the game engine in 2.0
   if not storage.richResources then storage.richResources = {} end
-  
-  storage.richResources.multiplier = settings.global["rich-resources-multiplier"].value
-  
+  local rr = storage.richResources
+
+  rr.multiplier = settings.global["rich-resources-multiplier"].value
+
   -- セーブデータ肥大化の原因だった旧キャッシュを完全に削除
-  if storage.richResources.processed_entities then
-      storage.richResources.processed_entities = nil
+  if rr.processed_entities then
+    rr.processed_entities = nil
   end
-  if not storage.richResources.processed_chunks then
-      storage.richResources.processed_chunks = {}
-  end
-  if not storage.richResources.delayed_chunks then storage.richResources.delayed_chunks = {} end
-  if not storage.richResources.generation then storage.richResources.generation = 1 end
+  if not rr.apply_queue then rr.apply_queue = {} end
+  if not rr.processed_chunks then rr.processed_chunks = {} end
+  if not rr.delayed_chunks then rr.delayed_chunks = {} end
+  if not rr.generation then rr.generation = 1 end
+  if not rr.base_generation then rr.base_generation = 1 end
 
   local apply_existing_setting = (settings.global and settings.global["richresources-apply-to-existing-ores"]) and settings.global["richresources-apply-to-existing-ores"].value or false
-  if apply_existing_setting and not storage.richResources.existing_applied then
+  if apply_existing_setting and not rr.existing_applied then
     pcall(function() Worker.start_apply_to_existing_resources() end)
   end
+
+  sync_tick_handler()
 end)
 
 script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
-  -- storageが未初期化の場合は何もしない
-  if not storage or not storage.richResources then return end
-  
+  local rr = storage and storage.richResources
+  if not rr then return end
+
   if event.setting == "rich-resources-multiplier" then
-    storage.richResources.multiplier = settings.global["rich-resources-multiplier"].value
-    game.print({"message.rich-resources-multiplier-updated", storage.richResources.multiplier})
+    rr.multiplier = settings.global["rich-resources-multiplier"].value
+    game.print({"message.rich-resources-multiplier-updated", rr.multiplier})
 
   elseif event.setting == "richresources-apply-to-existing-ores" then
     if settings.global["richresources-apply-to-existing-ores"].value then
       Worker.start_apply_to_existing_resources()
     else
       -- 停止時はキューをクリアする
-      storage.richResources.apply_queue = {}
-      storage.richResources.pending_job = nil 
-      storage.richResources.job_type = nil
+      rr.apply_queue = {}
+      rr.pending_job = nil
+      rr.job_type = nil
+      rr.job_multiplier = nil
       game.print({"message.rich-resources-stops-applying"})
     end
 
   elseif event.setting == "richresources-reset-processed-list" then
-    storage.richResources.generation = (storage.richResources.generation or 1) + 1
-    storage.richResources.processed_chunks = {} 
-    game.print({"message.rich-resources-processed-chunks-reset", storage.richResources.generation})
+    rr.generation = (rr.generation or 1) + 1
+    rr.base_generation = rr.generation
+    rr.processed_chunks = {}
+    rr.existing_applied = false
+    game.print({"message.rich-resources-processed-chunks-reset"})
     if settings.global["richresources-apply-to-existing-ores"].value then
-       Worker.start_apply_to_existing_resources()
+      if rr.job_type ~= "maintenance" then
+        rr.apply_queue = {}
+      end
+      Worker.start_apply_to_existing_resources()
     end
 
   elseif event.setting == "richresources-apply-maintenance" then
@@ -81,60 +141,63 @@ script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
     game.print({"message.rich-resources-queueing-maintenance", maint_mult})
 
     local job_params = {
-       type = "maintenance",
-       multiplier = maint_mult,
-       generation = (storage.richResources.generation or 1) + 1
+      type = "maintenance",
+      multiplier = maint_mult
     }
-    
-    if storage.richResources.apply_queue and #storage.richResources.apply_queue > 0 then
-        storage.richResources.pending_job = job_params
+
+    if rr.apply_queue and #rr.apply_queue > 0 then
+      rr.pending_job = job_params
     else
-        storage.richResources.generation = job_params.generation
-        storage.richResources.job_type = job_params.type
-        storage.richResources.job_multiplier = job_params.multiplier
-        storage.richResources.existing_applied = false
-        Worker.start_apply_to_existing_resources()
+      rr.generation = (rr.generation or 1) + 1
+      rr.job_type = job_params.type
+      rr.job_multiplier = job_params.multiplier
+      rr.existing_applied = false
+      Worker.start_apply_to_existing_resources()
     end
   end
+
+  sync_tick_handler()
 end)
 
 script.on_event(defines.events.on_chunk_generated, function(event)
-  if not storage or not storage.richResources then return end
-  local multiplier = storage.richResources.multiplier
-  if not multiplier or multiplier == 1 then return end
-  if not storage.richResources.delayed_chunks then storage.richResources.delayed_chunks = {} end
-  
+  local rr = storage and storage.richResources
+  if not rr then return end
+  local multiplier = rr.multiplier
+  if not Core.has_active_effect(multiplier, nil, false) then return end
+
+  if not rr.delayed_chunks then rr.delayed_chunks = {} end
+
   local safe_area = {
     left_top = {x = event.area.left_top.x, y = event.area.left_top.y},
     right_bottom = {x = event.area.right_bottom.x, y = event.area.right_bottom.y}
   }
-  table.insert(storage.richResources.delayed_chunks, {
+  table.insert(rr.delayed_chunks, {
     surface_index = event.surface.index,
     area = safe_area,
     tick = event.tick
   })
+
+  sync_tick_handler()
 end)
 
-script.on_event(defines.events.on_tick, function(event)
-  if not storage or not storage.richResources then return end
-  local queue = storage.richResources.delayed_chunks
-  if not queue or #queue == 0 then return end
-  
-  for i = #queue, 1, -1 do
-    local item = queue[i]
-    if item.tick < event.tick then
-       local surface = game.surfaces[item.surface_index]
-       if surface and surface.valid then
-          local seed = 12345
-          if surface.map_gen_settings and surface.map_gen_settings.seed then
-              seed = surface.map_gen_settings.seed
-          end
-          local unique_seed = (seed + item.area.left_top.x * 0x1F1F + item.area.left_top.y * 0x7373) % 0x100000000
-          local rng = game.create_random_generator(unique_seed)
-          
-          Processor.apply_rich_resources_in_area(surface, item.area, rng)
-       end
-       table.remove(queue, i)
-    end
+-- Space Exploration の Trim Surface や Space Age のプラットフォーム削除に対応
+script.on_event(defines.events.on_chunk_deleted, function(event)
+  local rr = storage and storage.richResources
+  local surface_chunks = rr and rr.processed_chunks and rr.processed_chunks[event.surface_index]
+  if not surface_chunks or not event.positions then return end
+
+  for i = 1, #event.positions do
+    local pos = event.positions[i]
+    surface_chunks[pos.x .. "_" .. pos.y] = nil
   end
 end)
+
+local function clear_surface_cache(event)
+  local rr = storage and storage.richResources
+  if rr and rr.processed_chunks then
+    rr.processed_chunks[event.surface_index] = nil
+  end
+end
+
+script.on_event(defines.events.on_surface_deleted, clear_surface_cache)
+script.on_event(defines.events.on_surface_cleared, clear_surface_cache)

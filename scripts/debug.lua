@@ -1,290 +1,285 @@
 local Core = require("scripts.core")
-local Utils = require("scripts.utils")
 
 local Debug = {}
+
+local function get_active_player()
+  if game.player and game.player.valid then
+    return game.player
+  end
+  if game.connected_players and #game.connected_players > 0 then
+    return game.connected_players[1]
+  end
+  return game.get_player(1)
+end
+
+local function bool_locale(val)
+  return val and {"message.rich-resources-bool-true"} or {"message.rich-resources-bool-false"}
+end
+
+local function job_type_locale(job_type)
+  if not job_type then
+    return {"message.rich-resources-job-type-none"}
+  end
+  if job_type == "maintenance" then
+    return {"message.rich-resources-job-type-maintenance"}
+  end
+  return {"message.rich-resources-job-type-unknown"}
+end
+
+-- Factorio 2.1 (collision_mask.layers["water_tile"]) 対応の水場判定
+local function is_water_tile(tile)
+  if not (tile and tile.valid) then return false end
+  if tile.collides_with and tile.collides_with("water_tile") then
+    return true
+  end
+  local mask = tile.prototype and tile.prototype.collision_mask
+  if mask and mask.layers and mask.layers["water_tile"] then
+    return true
+  end
+  return tile.name == "water" or tile.name == "deepwater"
+end
 
 function Debug.register()
   -- ゲーム内で /c remote.call("RichResourcesDebug", "コマンド名", 引数...) で呼び出せます
   remote.add_interface("RichResourcesDebug", {
-    
+
     -- 選択中のエンティティに倍率を適用するテスト
     -- 使用例: /c remote.call("RichResourcesDebug", "apply", 10)
     apply = function(multiplier)
-      local player = game.get_player(1)
+      local player = get_active_player()
       if not player or not player.selected then
-        game.print("[Debug] エラー: エンティティを選択（マウスオーバー）してください。")
+        game.print({"message.rich-resources-debug-select-entity"})
         return
       end
-      
+
       local entity = player.selected
       if entity.type ~= "resource" then
-        game.print("[Debug] エラー: 選択されたエンティティは資源(resource)ではありません。")
+        game.print({"message.rich-resources-debug-not-resource"})
         return
       end
 
       local m = tonumber(multiplier) or 2.0
-      game.print("[Debug] テスト適用開始: x" .. m .. " 対象: " .. entity.name .. " (現在量: " .. entity.amount .. ")")
-      
-      -- Create a local RNG for testing
+      local entity_label = entity.localised_name or entity.name
+      game.print({"message.rich-resources-debug-apply-start", m, entity_label, entity.amount})
+
       local rng = game.create_random_generator()
       local result = Core.apply_multiplier(entity, m, rng)
-      
+
       if result then
-        game.print("[Debug] 成功しました。変更後: " .. entity.amount)
-        if entity.tags then
-            -- serpentはFactorioに含まれるデバッグ用シリアライザです
-            game.print("[Debug] Tags: " .. serpent.block(entity.tags))
-        end
+        game.print({"message.rich-resources-debug-apply-success", entity.amount})
       else
-        game.print("[Debug] 失敗しました（Core.apply_multiplierがfalseを返しました）。")
+        game.print({"message.rich-resources-debug-apply-failed"})
       end
     end,
 
     -- グローバル変数の状態確認
     -- 使用例: /c remote.call("RichResourcesDebug", "status")
     status = function()
-        if storage.richResources then
-            game.print("=== RichResources Status ===")
-            game.print("Generation: " .. tostring(storage.richResources.generation))
-            game.print("Multiplier: " .. tostring(storage.richResources.multiplier))
-            game.print("Maintenance Mode: " .. tostring(storage.richResources.job_type == "maintenance"))
-            
-            local processed_count = 0
-            if storage.richResources.processed_entities then
-                for _ in pairs(storage.richResources.processed_entities) do processed_count = processed_count + 1 end
+      local rr = storage and storage.richResources
+      if rr then
+        game.print({"message.rich-resources-debug-status-header"})
+        local gen_str = tostring(rr.generation) .. " (base: " .. tostring(rr.base_generation or 1) .. ")"
+        game.print({"message.rich-resources-debug-status-generation", gen_str})
+        game.print({"message.rich-resources-debug-status-multiplier", tostring(rr.multiplier)})
+        game.print({"message.rich-resources-debug-status-maintenance", bool_locale(rr.job_type == "maintenance")})
+
+        local chunk_count = 0
+        if rr.processed_chunks then
+          for _, surface_chunks in pairs(rr.processed_chunks) do
+            for _ in pairs(surface_chunks) do
+              chunk_count = chunk_count + 1
             end
-            game.print("Processed Entities Cache: " .. processed_count)
-            
-            if storage.richResources.apply_queue then
-                game.print("Queue Length: " .. #storage.richResources.apply_queue)
-            else
-                game.print("Queue: Inactive")
-            end
-        else
-            game.print("storage.richResources is nil")
+          end
         end
+        game.print({"message.rich-resources-debug-status-chunks", chunk_count})
+        game.print({"message.rich-resources-debug-status-delayed", (rr.delayed_chunks and #rr.delayed_chunks or 0)})
+        game.print({"message.rich-resources-debug-status-queue", (rr.apply_queue and #rr.apply_queue or 0)})
+        game.print({"message.rich-resources-debug-status-pending", job_type_locale(rr.pending_job and rr.pending_job.type)})
+      else
+        game.print({"message.rich-resources-debug-status-uninitialized"})
+      end
     end,
 
-    -- 選択中のエンティティのタグをリセット（再適用テスト用）
+    -- 選択中のエンティティが属するチャンクの処理済み記録をリセット（再適用テスト用）
     -- 使用例: /c remote.call("RichResourcesDebug", "reset_entity")
     reset_entity = function()
-      local player = game.get_player(1)
-      if not player or not player.selected then return end
+      local player = get_active_player()
+      if not player or not player.selected then
+        game.print({"message.rich-resources-debug-select-entity"})
+        return
+      end
       local entity = player.selected
-      
-      -- タグのリセット
-      if entity.tags and (entity.tags.rich_resources_applied or entity.tags.rich_resources_gen) then
-        local t = entity.tags
-        t.rich_resources_applied = nil
-        t.rich_resources_gen = nil
-        entity.tags = t
-        game.print("[Debug] タグ情報を消去しました。")
+      local rr = storage and storage.richResources
+      if not (rr and rr.processed_chunks) then
+        game.print({"message.rich-resources-debug-chunks-empty"})
+        return
+      end
+
+      local cx = math.floor(entity.position.x / 32)
+      local cy = math.floor(entity.position.y / 32)
+      local chunk_id = cx .. "_" .. cy
+      local surface_chunks = rr.processed_chunks[entity.surface.index]
+
+      if surface_chunks and surface_chunks[chunk_id] then
+        surface_chunks[chunk_id] = nil
+        game.print({"message.rich-resources-debug-chunk-reset-done", chunk_id})
       else
-        game.print("[Debug] リセット対象のタグはありませんでした。")
+        game.print({"message.rich-resources-debug-chunk-not-found", chunk_id})
       end
-
-      -- キャッシュ(processed_entities)からの削除
-      if storage.richResources and storage.richResources.processed_entities then
-        local entity_id = Utils.get_entity_identifier(entity)
-        if entity_id and storage.richResources.processed_entities[entity_id] then
-            storage.richResources.processed_entities[entity_id] = nil
-            game.print("[Debug] 処理済みリスト(キャッシュ)から削除しました。")
-        else
-            game.print("[Debug] 処理済みリストには含まれていませんでした。")
-        end
-      end
-
-      game.print("[Debug] リセット完了。再適用可能です。")
     end,
 
     -- 自動生成・検証テスト（統合版）
-    -- 1. 現在地でテストを実行
-    -- 2. 指定距離（デフォルト5000）へテレポートしてテストを実行
-    -- 3. 元の場所へ帰還
-    -- テスト結果は script-output/RichResources_test.log にも出力されます
+    -- テスト結果は script-output/RichResources_test.log にも実行プレイヤーの言語で出力されます
     -- 使用例: /c remote.call("RichResourcesDebug", "autotest")
     autotest = function(target_distance)
-      local player = game.get_player(1)
+      local player = get_active_player()
       if not player then return end
       local surface = player.surface
       local original_pos = player.position
       local dist = tonumber(target_distance) or 5000
-      
-      -- ログファイル初期化
+
       local log_file = "RichResources_test.log"
-      
-      -- ファイル書き込みヘルパー (Factorioのバージョン互換対応)
-      local function write_to_disk(text, append)
-          if helpers and helpers.write_file then
-              -- Factorio 2.0+
-              helpers.write_file(log_file, text, append)
-          elseif game and game.write_file then
-              -- Factorio 1.1 older
-              game.write_file(log_file, text, append)
-          end
+
+      local function write_to_disk(data, append)
+        if helpers and helpers.write_file then
+          helpers.write_file(log_file, data, append, player.index)
+        end
       end
 
-      write_to_disk("=== RichResources 統合テスト開始 ===\n", false)
-      
-      -- ログ出力用関数（チャットとファイル両方に出力）
-      local function log(msg)
-          game.print(msg)
-          write_to_disk(msg .. "\n", true)
+      local function log(localised_msg)
+        game.print(localised_msg)
+        write_to_disk({"", localised_msg, "\n"}, true)
       end
 
-      -- テストスイート実行関数
-      local function run_test_suite(location_label)
-          local current_pos = player.position
-          log(string.format("--- [%s] テスト実行 (x=%.0f, y=%.0f) ---", location_label, current_pos.x, current_pos.y))
+      write_to_disk({"", {"message.rich-resources-debug-autotest-start"}, "\n"}, false)
+      game.print({"message.rich-resources-debug-autotest-start"})
 
-          local function run_case(case_name, offset_x, initial_amount, multiplier)
-             local target_pos = {x = current_pos.x + offset_x, y = current_pos.y}
-             
-             -- チャンク生成を強制（エラー回避のため重要）
-             surface.request_to_generate_chunks(target_pos, 0)
-             surface.force_generate_chunk_requests()
+      local function run_test_suite(location_locale)
+        local current_pos = player.position
+        log({
+          "message.rich-resources-debug-autotest-suite",
+          location_locale,
+          math.floor(current_pos.x + 0.5),
+          math.floor(current_pos.y + 0.5)
+        })
 
-             -- 埋め立て処理 (水場ならlandfillを敷く)
-             local tile = surface.get_tile(target_pos)
-             -- 注意: collides_with("water-tile") は環境によってエラーになるため、collision_maskを確認する
-             local is_water = false
-             if tile and tile.valid then
-                 if tile.prototype.collision_mask and tile.prototype.collision_mask["water-tile"] then
-                     is_water = true
-                 elseif tile.name == "water" or tile.name == "deepwater" then
-                     is_water = true
-                 end
-             end
+        local function run_case(case_locale, offset_x, initial_amount, multiplier)
+          local target_pos = {x = current_pos.x + offset_x, y = current_pos.y}
 
-             if is_water then
-                 local tiles = {}
-                 for dx = -1, 1 do
-                     for dy = -1, 1 do
-                        table.insert(tiles, {name="landfill", position={x=target_pos.x+dx, y=target_pos.y+dy}})
-                     end
-                 end
-                 surface.set_tiles(tiles)
-                 local fishes = surface.find_entities_filtered{area={{target_pos.x-1, target_pos.y-1}, {target_pos.x+1, target_pos.y+1}}, type="fish"}
-                 for _, f in pairs(fishes) do f.destroy() end
-                 log("[Debug] 水場を埋め立てました: x=" .. target_pos.x)
-             end
-             
-             -- 既存エンティティ掃除
-             local existing = surface.find_entities_filtered{position = target_pos, radius=1, type="resource"}
-             for _, e in pairs(existing) do e.destroy() end
-             
-             -- 資源生成
-             local entity = surface.create_entity{name = "iron-ore", position = target_pos, amount = initial_amount}
-             if not entity then
-                 log(string.format("[Skip] %s: 生成失敗 - 場所が無効か干渉があります", case_name))
-                 return
-             end
+          surface.request_to_generate_chunks(target_pos, 0)
+          surface.force_generate_chunk_requests()
 
-             -- 期待値計算
-             local expected = math.floor(initial_amount * multiplier)
-             local dist_bonus_msg = ""
-             if settings.global["richresources-enable-distance-bonus"] and settings.global["richresources-enable-distance-bonus"].value then
-                 local d_val = math.sqrt(target_pos.x^2 + target_pos.y^2)
-                 local interval = settings.global["richresources-distance-interval"].value
-                 local rate = settings.global["richresources-distance-rate"].value
-                 if interval > 0 then
-                     local bonus = math.floor(d_val / interval) * rate
-                     expected = math.floor(initial_amount * multiplier * (1.0 + bonus))
-                     dist_bonus_msg = string.format(" (距離: %.0f, ボーナス: +%.0f%%)", d_val, bonus * 100)
-                 end
-             end
-             
-             -- 実行と検証
-             -- Test uses seed=12345 for consistency
-             local rng = game.create_random_generator(12345)
-             Core.apply_multiplier(entity, multiplier, rng)
-             local result = entity.amount
-             
-             -- If randomness is enabled, the result is not strictly equal to expected.
-             -- We skip exact check if randomness > 0
-             local randomness = settings.global["rich-resources-randomness-factor"].value
-             if randomness > 0 then
-                 log(string.format("[PASS (Random)] %s: %d -> %d (Base Expected: %d)%s", case_name, initial_amount, result, expected, dist_bonus_msg))
-                 entity.destroy()
-             elseif result == expected then
-                 log(string.format("[PASS] %s: %d -> %d%s", case_name, initial_amount, result, dist_bonus_msg))
-                 entity.destroy() 
-             else
-                 log(string.format("[FAIL] %s: %d -> %d (期待値: %d)%s", case_name, initial_amount, result, expected, dist_bonus_msg))
-             end
-          end
-          
-          -- 個別ケースのエラーハンドリング
-          local function safe_run_case(name, off, init, mult)
-              local status, err = pcall(function() run_case(name, off, init, mult) end)
-              if not status then
-                  log(string.format("[ERROR] %s: 実行時エラーが発生しました - %s", name, err))
+          local tile = surface.get_tile(target_pos)
+          if is_water_tile(tile) then
+            local tiles = {}
+            for dx = -1, 1 do
+              for dy = -1, 1 do
+                table.insert(tiles, {name = "landfill", position = {x = target_pos.x + dx, y = target_pos.y + dy}})
               end
+            end
+            surface.set_tiles(tiles)
+            local fishes = surface.find_entities_filtered{
+              area = {{target_pos.x - 1, target_pos.y - 1}, {target_pos.x + 1, target_pos.y + 1}},
+              type = "fish"
+            }
+            for _, f in pairs(fishes) do f.destroy() end
+            log({"message.rich-resources-debug-landfilled", target_pos.x})
           end
-          
-          safe_run_case("通常ケース(x2)", 2, 1000, 2)
-          safe_run_case("高倍率ケース(x10)", 4, 1000, 10)
-          safe_run_case("少量ケース(x2)", 6, 10, 2)
+
+          local existing = surface.find_entities_filtered{position = target_pos, radius = 1, type = "resource"}
+          for _, e in pairs(existing) do e.destroy() end
+
+          local entity = surface.create_entity{name = "iron-ore", position = target_pos, amount = initial_amount}
+          if not entity then
+            log({"message.rich-resources-debug-case-skip", case_locale})
+            return
+          end
+
+          local cfg = Core.get_config(false)
+          local base_amount = math.max(initial_amount, cfg.finite_min_base)
+          local expected = math.floor(base_amount * multiplier)
+          local dist_bonus_msg = ""
+          if cfg.dist_enabled and cfg.dist_interval > 0 then
+            local d_val = math.sqrt(target_pos.x ^ 2 + target_pos.y ^ 2)
+            local bonus = math.floor(d_val / cfg.dist_interval) * cfg.dist_rate
+            expected = math.floor(base_amount * multiplier * (1.0 + bonus))
+            dist_bonus_msg = {
+              "",
+              " ",
+              {
+                "message.rich-resources-debug-dist-bonus-info",
+                math.floor(d_val + 0.5),
+                math.floor(bonus * 100 + 0.5)
+              }
+            }
+          end
+
+          local rng = game.create_random_generator(12345)
+          Core.apply_multiplier(entity, multiplier, rng, cfg)
+          local result = entity.amount
+
+          if cfg.randomness > 0 then
+            log({"message.rich-resources-debug-case-pass-random", case_locale, initial_amount, result, expected, dist_bonus_msg})
+            entity.destroy()
+          elseif result == expected then
+            log({"message.rich-resources-debug-case-pass", case_locale, initial_amount, result, dist_bonus_msg})
+            entity.destroy()
+          else
+            log({"message.rich-resources-debug-case-fail", case_locale, initial_amount, result, expected, dist_bonus_msg})
+          end
+        end
+
+        local function safe_run_case(case_locale, off, init, mult)
+          local status, err = pcall(function() run_case(case_locale, off, init, mult) end)
+          if not status then
+            log({"message.rich-resources-debug-case-error", case_locale, tostring(err)})
+          end
+        end
+
+        safe_run_case({"message.rich-resources-debug-case-normal"}, 2, 1000, 2)
+        safe_run_case({"message.rich-resources-debug-case-high"}, 4, 1000, 10)
+        safe_run_case({"message.rich-resources-debug-case-small"}, 6, 10, 2)
       end
 
-      -- 1. 現在地でテスト
-      run_test_suite("現在地")
+      run_test_suite({"message.rich-resources-debug-location-current"})
 
-      -- 2. 遠方へ移動
       local tp_pos = {x = dist, y = 0}
-      log("[Debug] 遠方地点へ移動してテストします... (" .. dist .. ")")
-      
-      -- 移動先の足場確保（チャンク強制生成）
+      log({"message.rich-resources-debug-autotest-move", dist})
+
       surface.request_to_generate_chunks(tp_pos, 1)
       surface.force_generate_chunk_requests()
-      
-      local tile = surface.get_tile(tp_pos)
-      local is_water = false
-      if tile and tile.valid then
-          if tile.prototype.collision_mask and tile.prototype.collision_mask["water-tile"] then
-              is_water = true
-          elseif tile.name == "water" or tile.name == "deepwater" then
-              is_water = true
-          end
-      end
 
-      if is_water then
-          surface.set_tiles({{name="landfill", position=tp_pos}})
+      local tile = surface.get_tile(tp_pos)
+      if is_water_tile(tile) then
+        surface.set_tiles({{name = "landfill", position = tp_pos}})
       end
       player.teleport(tp_pos)
 
-      -- 3. 遠方でテスト
-      run_test_suite("遠方地点")
+      run_test_suite({"message.rich-resources-debug-location-distant"})
 
-      -- 4. 帰還
-      log("[Debug] 元の場所へ帰還します。")
+      log({"message.rich-resources-debug-autotest-return"})
       player.teleport(original_pos)
-      log("=== 統合テスト終了 ===")
+      log({"message.rich-resources-debug-autotest-end"})
     end,
 
     -- 遠方にテレポートする (距離ボーナステスト用)
     -- 使用例: /c remote.call("RichResourcesDebug", "tp", 5000)
     tp = function(distance)
-        local player = game.get_player(1)
-        if not player then return end
-        
-        local d = tonumber(distance) or 1000
-        -- X軸方向に移動 (Y=0)
-        local target_pos = {x = d, y = 0}
-        
-        -- 安全な場所を探す (水没などを防ぐ)
-        local safe_pos = player.surface.find_non_colliding_position("character", target_pos, 50, 1)
-        
-        if safe_pos then
-            player.teleport(safe_pos)
-            game.print("[Debug] 距離 " .. d .. " 地点へテレポートしました。")
-            -- 周囲のチャンクを生成（テスト用）
-            player.surface.request_to_generate_chunks(safe_pos, 2)
-        else
-            -- 見つからない場合は強制移動（ゴーストモード推奨）
-            player.teleport(target_pos)
-            game.print("[Debug] 指定座標へ強制テレポートしました（安全地帯が見つかりませんでした）。")
-        end
+      local player = get_active_player()
+      if not player then return end
+
+      local d = tonumber(distance) or 1000
+      local target_pos = {x = d, y = 0}
+      local safe_pos = player.surface.find_non_colliding_position("character", target_pos, 50, 1)
+
+      if safe_pos then
+        player.teleport(safe_pos)
+        game.print({"message.rich-resources-debug-tp-safe", d})
+        player.surface.request_to_generate_chunks(safe_pos, 2)
+      else
+        player.teleport(target_pos)
+        game.print({"message.rich-resources-debug-tp-forced"})
+      end
     end
   })
 end
