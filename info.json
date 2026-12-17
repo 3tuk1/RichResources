@@ -1,9 +1,9 @@
 {
   "name": "RichResources",
-  "version": "2.1.0",
+  "version": "2.1.2",
   "title": "Dynamic Resource Control",
   "author": "sirokoke",
   "factorio_version": "2.1",
   "dependencies": ["base >= 2.1", "? space-age", "? space-exploration"],
-  "description": "Dynamic Resource Control (Old: Rich Resources)\nA lightweight mod that dynamically multiplies all resource richness—including fluids, modded resources, and already generated chunks—featuring stepwise distance scaling, depletion recovery, and runtime controls for abundance or scarcity without restarting.\nすべての資源（原油などの流体・MOD追加資源・生成済みエリア含む）の埋蔵量を動的に乗算し、距離ボーナスや枯渇資源の復活、希少化までをゲーム中に再起動なしで自在に調整できる軽量MODです。"
+  "description": "Dynamically scale all resource richness mid-game—including generated chunks and modded resources—with zero idle UPS. [EN/JA/ZH-CN/ZH-TW/DE/RU/FR]"
 }
